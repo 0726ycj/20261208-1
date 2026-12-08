@@ -1,0 +1,31 @@
+* { /* 全域元素重設樣式 */
+  box-sizing: border-box; /* 讓內距與邊框計入元素總寬高 */
+  margin: 0; /* 清除預設外距 */
+  padding: 0; /* 清除預設內距 */
+} /* 結束全域重設 */
+
+html, body { /* 設定 html 與 body 滿版樣式 */
+  width: 100%; /* 寬度填滿視窗 */
+  height: 100%; /* 高度填滿視窗 */
+  overflow: hidden; /* 隱藏捲軸避免滾輪縮放時出現捲動條 */
+  background: #8fd3e0; /* 設定背景為淡藍色水面色調 */
+  user-select: none; /* 禁止反白選取文字 */
+} /* 結束 html 與 body 樣式 */
+
+#three-canvas { /* Three.js 3D 畫布定位樣式 */
+  position: fixed; /* 固定定位於視窗 */
+  inset: 0; /* 上下左右貼齊視窗邊緣 */
+  width: 100%; /* 寬度 100% */
+  height: 100%; /* 高度 100% */
+  display: block; /* 區塊顯示消除下方空隙 */
+  z-index: 1; /* 置於底層顯示 3D 畫面 */
+} /* 結束 #three-canvas 樣式 */
+
+#p5-wrap { /* p5.js 2D 畫布容器定位樣式 */
+  position: fixed; /* 固定定位於視窗 */
+  inset: 0; /* 上下左右貼齊視窗邊緣 */
+  width: 100%; /* 寬度 100% */
+  height: 100%; /* 高度 100% */
+  z-index: 2; /* 疊加在 3D 畫布上方 */
+  pointer-events: none; /* 讓滑鼠滾輪事件穿透至下層 three-canvas */
+} /* 結束 #p5-wrap 樣式 */
