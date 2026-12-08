@@ -1,0 +1,837 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <!-- 設定網頁編碼為 UTF-8 -->
+  <meta charset="UTF-8">
+  <!-- 設定視口避免手機縮放跑版 -->
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <!-- 設定網頁標題 -->
+  <title>p5.js + Three.js 多人 3D 水上公園問答遊戲</title>
+  <!-- 引入樣式表 -->
+  <link rel="stylesheet" href="style.css">
+  <!-- 引入 p5.js 函式庫 -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.0/p5.min.js"></script>
+  <!-- 引入 Three.js 函式庫 -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <!-- 直接匯入老師全班共用伺服器的 mp.js -->
+  <script src="https://cfchen58.synology.me:3443/mp.js"></script>
+</head>
+<body>
+  <!-- 載入場景建構檔案 -->
+  <script src="scene.js"></script>
+  <!-- 載入 p5 主程式檔案 -->
+  <script src="sketch.js"></script>
+</body>
+</html>
+```[cite: 8]
+
+---
+
+### 2. `sketch.js`
+
+```javascript
+// ==========================================
+// 1. 全域變數與全班共用伺服器設定
+// ==========================================
+
+// 老師的全班共用多人連線伺服器位址
+const SERVER_URL = 'https://cfchen58.synology.me:3443';
+
+// 儲存其他在線玩家的 3D 模型與平滑目標座標（以玩家 id 為鍵）
+const remotePlayers = {};
+// 上一次傳送位置更新的時間戳記（用來節流，避免過於頻繁發送）
+let lastMoveSentTime = 0;
+
+// 宣告 Three.js 的場景、攝影機與渲染器
+let scene, camera, renderer;
+// 宣告視角大小變數（透過滾輪改變此數值來控制攝影機遠近縮放）
+let viewSize = 35;
+// 宣告水平旋轉角度（弧度制，初始 45 度配合右上方斜俯視）
+let yawAngle = THREE.MathUtils.degToRad(45);
+// 宣告垂直仰角（弧度制，初始約 41.25 度，介於 15 度到 50 度之間）
+let pitchAngle = 0.72;
+// 宣告上一個滑鼠座標（用於計算每幀拖曳旋轉的位移量）
+let lastMouseX = 0;
+let lastMouseY = 0;
+// 宣告是否正在拖曳旋轉視角的布林旗標
+let isRotating = false;
+// 宣告是否發生過拖曳位移的旗標（用來區分「拖曳旋轉」與「單純點擊移動」）
+let hasDragged = false;
+// 注意：travelers 已在 scene.js 宣告過，此處不再重複宣告
+
+// 宣告環境狀態物件（季節、時間小時數 0~24、天氣）
+let envConfig = {
+  season: 'spring',  // 季節：'spring' | 'summer' | 'autumn' | 'winter'
+  timeOfDay: 10.5,   // 時間（0~24 小時）
+  weather: 'sunny'   // 天氣：'sunny' | 'cloudy' | 'rainy' | 'snowy'
+};
+
+// 宣告玩家自訂設定狀態物件
+let playerConfig = {
+  nickname: '旅人小喵',      // 玩家暱稱（最多 12 個字）
+  characterId: 0,           // 角色編號（0: 天空藍, 1: 櫻花粉, 2: 薄荷綠, 3: 陽光橘, 4: 薰衣草紫）
+  shirtStyle: 'tshirt',     // 上衣造型：'tshirt' | 'hoodie' | 'jacket'
+  accessory: 'none',        // 身上飾品與首飾：'none' | 'necklace' | 'scarf' | 'glasses'
+  bagType: 'none',          // 包包類型：'none' | 'backpack' | 'crossbody'
+  hasPet: true              // 是否帶著寵物：true | false
+};
+
+// 角色編號對應的顏色配置（用於同步顯示其他玩家的外觀色調）
+const CHARACTER_COLORS = [
+  0x38bdf8, // 0: 天空藍
+  0xf472b6, // 1: 櫻花粉
+  0x10b981, // 2: 薄荷綠
+  0xfb923c, // 3: 陽光橘
+  0xa855f7  // 4: 薰衣草紫
+];
+
+// 6 題問答題庫（玩家答對 6 題後送出 progress）
+const QUIZ_QUESTIONS = [
+  { q: '1. 水上公園總共有幾座方形浮動平台？', options: ['3 座', '4 座', '5 座', '6 座'], answer: 2 },
+  { q: '2. 連接各平台的橋梁欄杆是什麼顏色的？', options: ['亮黃色', '純白色', '天藍色', '草綠色'], answer: 0 },
+  { q: '3. 右側遊樂園平台上有哪一項大型旋轉設施？', options: ['海盜船', '摩天輪', '雲霄飛車', '自由落體'], answer: 1 },
+  { q: '4. 滑鼠滾輪在場景中可以控制什麼功能？', options: ['切換天氣', '更換衣服', '縮放攝影機遠近', '跳躍動作'], answer: 2 },
+  { q: '5. 當時間滑桿調到 18:00 左右時會呈現什麼光影？', options: ['正午烈日', '日落暮色', '深夜月光', '暴風雨'], answer: 1 },
+  { q: '6. 平台側面的警戒斜條紋是什麼配色？', options: ['紅白相間', '藍白相間', '黃黑相間', '綠白相間'], answer: 2 }
+];
+
+// 宣告答題進度狀態
+let quizState = {
+  currentIndex: 0,
+  correctCount: 0,
+  firstTryCorrect: 0,
+  wrongAttemptedCurrent: false,
+  finished: false
+};
+
+// 宣告光線投射器與滑鼠標準化裝置座標
+let raycaster = new THREE.Raycaster();
+let pointerNDC = new THREE.Vector2();
+
+// ==========================================
+// 2. p5.js 生命週期函式
+// ==========================================
+
+function setup() {
+  // 建立一個不顯示的 p5 2D 畫布（實際畫面交由 Three.js 的 WebGL 渲染）
+  noCanvas();
+
+  // 初始化 Three.js 場景物件
+  scene = new THREE.Scene();
+  scene.background = new THREE.Color(0xdbeeff);
+  scene.fog = new THREE.FogExp2(0xdbeeff, 0.008);
+
+  // 建立透視攝影機
+  let aspect = windowWidth / windowHeight;
+  camera = new THREE.PerspectiveCamera(45, aspect, 0.1, 1000);
+  updateCameraPosition();
+
+  // 建立 WebGL 渲染器
+  renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setSize(windowWidth, windowHeight);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  document.body.appendChild(renderer.domElement);
+
+  // 建立 3D 世界場景（呼叫 scene.js）
+  buildWorld();
+  // 建立左側環境與角色控制面板 UI
+  createControlPanelUI();
+  // 建立右側多人連線、聊天與問答面板 UI
+  createMultiplayerPanelUI();
+  // 套用初始環境設定
+  applyEnvironmentChanges();
+  // 透過 mp.js 連線到老師的全班共用伺服器
+  initMultiplayerWithMP();
+}
+
+function draw() {
+  // 更新所有走路路人與騎腳踏車者的移動位置
+  updateTravelers();
+  // 更新本地玩家角色與寵物的移動位置與動畫
+  updatePlayerMovement();
+  // 更新其他連線玩家的平滑移動與動畫
+  updateRemotePlayers();
+  // 定期透過 MP.move 同步本地玩家位置
+  syncLocalPlayerMove();
+  // 更新雨滴或雪花天氣粒子動畫
+  updateWeatherParticles();
+  // 渲染 3D 場景
+  renderer.render(scene, camera);
+}
+
+// ==========================================
+// 3. mp.js 多人連線核心邏輯（不自行寫 socket.io）
+// ==========================================
+
+function getCleanNickname() {
+  const trimmed = (playerConfig.nickname || '旅人').trim();
+  return Array.from(trimmed).slice(0, 12).join('') || '旅人';
+}
+
+function initMultiplayerWithMP() {
+  if (typeof MP === 'undefined') {
+    updateConnectionStatus('無法載入遠端 mp.js', '#dc2626');
+    return;
+  }
+
+  updateConnectionStatus('正在連線至全班伺服器...', '#0284c7');
+
+  // 呼叫 mp.js 的 MP.connect 連線至 SERVER_URL
+  MP.connect(SERVER_URL, {
+    nickname: getCleanNickname(),
+    characterId: playerConfig.characterId
+  });
+
+  if (typeof MP.on === 'function') {
+    MP.on('connect', () => {
+      updateConnectionStatus('已連線至全班伺服器', '#16a34a');
+      if (typeof MP.send === 'function') {
+        MP.send('join', {
+          nickname: getCleanNickname(),
+          characterId: playerConfig.characterId
+        });
+      }
+    });
+
+    // 監聽其他玩家位置更新
+    MP.on('players', (playersData) => {
+      handlePlayersUpdate(playersData);
+    });
+  }
+
+  // 監聽自訂訊息（聊天、重置或排行榜等共用訊息）
+  if (typeof MP.onMessage === 'function') {
+    MP.onMessage((msg) => {
+      handleSharedMessage(msg);
+    });
+  }
+}
+
+// 重新同步玩家暱稱與角色編號給伺服器
+function syncPlayerProfile() {
+  const cleanName = getCleanNickname();
+  playerConfig.nickname = cleanName;
+  rebuildPlayerAppearance();
+
+  if (typeof MP !== 'undefined' && typeof MP.send === 'function') {
+    MP.send('join', {
+      nickname: cleanName,
+      characterId: playerConfig.characterId
+    });
+  }
+}
+
+// 處理 MP.on('players') 收到的玩家清單
+function handlePlayersUpdate(playersData) {
+  const list = Array.isArray(playersData)
+    ? playersData
+    : Object.entries(playersData || {}).map(([id, val]) => ({ id, ...(val || {}) }));
+
+  const myId = (typeof MP !== 'undefined' && MP.id) ? MP.id : null;
+  const activeIds = new Set();
+
+  list.forEach((p) => {
+    if (!p || !p.id || (myId && p.id === myId)) return;
+    activeIds.add(p.id);
+
+    const pNickname = p.nickname || p.name || '玩家';
+    const pCharId = typeof p.characterId === 'number' ? p.characterId : (p.character || 0);
+    const pFacing = typeof p.facing === 'number' ? p.facing : (p.rotation || 0);
+
+    if (!remotePlayers[p.id]) {
+      const mesh = createRemotePlayerMesh(pNickname, pCharId);
+      mesh.position.set(p.x || 0, 0, p.z || 0);
+      mesh.rotation.y = pFacing;
+      scene.add(mesh);
+      remotePlayers[p.id] = {
+        mesh,
+        nickname: pNickname,
+        characterId: pCharId,
+        targetX: p.x || 0,
+        targetZ: p.z || 0,
+        targetFacing: pFacing,
+        walkPhase: 0
+      };
+    } else {
+      const rp = remotePlayers[p.id];
+      if (rp.nickname !== pNickname || rp.characterId !== pCharId) {
+        scene.remove(rp.mesh);
+        rp.mesh = createRemotePlayerMesh(pNickname, pCharId);
+        rp.mesh.position.set(rp.targetX, 0, rp.targetZ);
+        scene.add(rp.mesh);
+        rp.nickname = pNickname;
+        rp.characterId = pCharId;
+      }
+      rp.targetX = typeof p.x === 'number' ? p.x : rp.targetX;
+      rp.targetZ = typeof p.z === 'number' ? p.z : rp.targetZ;
+      rp.targetFacing = pFacing;
+    }
+  });
+
+  Object.keys(remotePlayers).forEach((id) => {
+    if (!activeIds.has(id)) {
+      scene.remove(remotePlayers[id].mesh);
+      delete remotePlayers[id];
+    }
+  });
+
+  const onlineEl = document.getElementById('mp-online-count');
+  if (onlineEl) {
+    onlineEl.textContent = `${Math.max(1, list.length)} 人在線`;
+  }
+}
+
+// 處理 MP.onMessage 收到的共用訊息
+function handleSharedMessage(msg) {
+  if (!msg) return;
+  if (typeof msg === 'string') {
+    appendChatMessage('系統', msg);
+    return;
+  }
+  if (msg.type === 'chat') {
+    appendChatMessage(msg.nickname || '玩家', msg.text || '');
+  } else if (msg.type === 'reset') {
+    resetLocalQuiz();
+    appendChatMessage('系統', '新一局已開始，題目已重置！');
+  } else if (msg.type === 'rank' && Array.isArray(msg.ranks)) {
+    renderLeaderboard(msg.ranks);
+  }
+}
+
+// 定期透過 MP.move 傳送本地玩家位置（x、z、面向）
+function syncLocalPlayerMove() {
+  if (typeof MP === 'undefined' || typeof MP.move !== 'function') return;
+  if (!playerEntity || !playerEntity.mesh) return;
+
+  const now = performance.now();
+  if (now - lastMoveSentTime < 100) return;
+  lastMoveSentTime = now;
+
+  MP.move(
+    Number(playerEntity.mesh.position.x.toFixed(3)),
+    Number(playerEntity.mesh.position.z.toFixed(3)),
+    Number(playerEntity.mesh.rotation.y.toFixed(3))
+  );
+}
+
+// 建立其他連線玩家的低多邊形 3D 模型
+function createRemotePlayerMesh(nickname, characterId) {
+  const group = new THREE.Group();
+  const safeCharId = Math.abs(parseInt(characterId, 10) || 0);
+  const colorHex = CHARACTER_COLORS[safeCharId % CHARACTER_COLORS.length] || 0x38bdf8;
+  const shirtMat = new THREE.MeshStandardMaterial({ color: colorHex, roughness: 0.65 });
+  const skinMat = new THREE.MeshStandardMaterial({ color: 0xfde68a, roughness: 0.6 });
+  const pantsMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.7 });
+
+  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.56, 0.26), shirtMat);
+  torso.position.y = 0.66;
+  torso.castShadow = true;
+  group.add(torso);
+
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.19, 12, 12), skinMat);
+  head.position.y = 1.15;
+  head.castShadow = true;
+  group.add(head);
+
+  const leftLeg = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.4, 0.16), pantsMat);
+  leftLeg.position.set(-0.1, 0.2, 0);
+  leftLeg.castShadow = true;
+  group.add(leftLeg);
+
+  const rightLeg = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.4, 0.16), pantsMat);
+  rightLeg.position.set(0.1, 0.2, 0);
+  rightLeg.castShadow = true;
+  group.add(rightLeg);
+
+  if (typeof createNicknameSprite === 'function') {
+    const sprite = createNicknameSprite(nickname);
+    group.add(sprite);
+  }
+
+  group.userData = { leftLeg, rightLeg };
+  return group;
+}
+
+// 每幀平滑插值更新所有其他在線玩家的位置與走路動畫
+function updateRemotePlayers() {
+  Object.values(remotePlayers).forEach((rp) => {
+    const dx = rp.targetX - rp.mesh.position.x;
+    const dz = rp.targetZ - rp.mesh.position.z;
+    const dist = Math.hypot(dx, dz);
+
+    rp.mesh.position.x += dx * 0.25;
+    rp.mesh.position.z += dz * 0.25;
+    rp.mesh.rotation.y = rp.targetFacing;
+
+    if (dist > 0.02) {
+      rp.walkPhase += 0.22;
+      const swing = Math.sin(rp.walkPhase) * 0.55;
+      rp.mesh.userData.leftLeg.rotation.x = swing;
+      rp.mesh.userData.rightLeg.rotation.x = -swing;
+      rp.mesh.position.y = Math.abs(Math.sin(rp.walkPhase)) * 0.04;
+    } else {
+      rp.mesh.userData.leftLeg.rotation.x = 0;
+      rp.mesh.userData.rightLeg.rotation.x = 0;
+      rp.mesh.position.y = 0;
+    }
+  });
+}
+
+// ==========================================
+// 4. 攝影機與滑鼠互動控制
+// ==========================================
+
+function isMouseOverUI() {
+  const leftPanel = document.getElementById('world-control-panel');
+  const rightPanel = document.getElementById('multiplayer-panel');
+
+  const checkRect = (el) => {
+    if (!el) return false;
+    const rect = el.getBoundingClientRect();
+    return mouseX >= rect.left && mouseX <= rect.right && mouseY >= rect.top && mouseY <= rect.bottom;
+  };
+
+  return checkRect(leftPanel) || checkRect(rightPanel);
+}
+
+function updateCameraPosition() {
+  let radius = viewSize * 1.45;
+  let horizDist = radius * Math.cos(pitchAngle);
+  let camX = horizDist * Math.sin(yawAngle);
+  let camY = radius * Math.sin(pitchAngle);
+  let camZ = horizDist * Math.cos(yawAngle);
+
+  camera.position.set(camX, camY, camZ);
+  camera.lookAt(0, 0, 0);
+}
+
+function mousePressed() {
+  if (isMouseOverUI()) return;
+  isRotating = true;
+  hasDragged = false;
+  lastMouseX = mouseX;
+  lastMouseY = mouseY;
+}
+
+function mouseDragged() {
+  if (!isRotating || isMouseOverUI()) return;
+  let dx = mouseX - lastMouseX;
+  let dy = mouseY - lastMouseY;
+  if (Math.abs(dx) > 3 || Math.abs(dy) > 3) {
+    hasDragged = true;
+  }
+  lastMouseX = mouseX;
+  lastMouseY = mouseY;
+
+  let rotateSpeed = 0.008;
+  yawAngle -= dx * rotateSpeed;
+  pitchAngle += dy * rotateSpeed;
+
+  let minPitch = THREE.MathUtils.degToRad(15);
+  let maxPitch = THREE.MathUtils.degToRad(50);
+  pitchAngle = constrain(pitchAngle, minPitch, maxPitch);
+  updateCameraPosition();
+}
+
+function mouseReleased() {
+  if (isMouseOverUI()) {
+    isRotating = false;
+    return;
+  }
+  if (isRotating && !hasDragged) {
+    movePlayerToMouseClick();
+  }
+  isRotating = false;
+}
+
+function movePlayerToMouseClick() {
+  pointerNDC.x = (mouseX / windowWidth) * 2 - 1;
+  pointerNDC.y = -(mouseY / windowHeight) * 2 + 1;
+  raycaster.setFromCamera(pointerNDC, camera);
+
+  const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  const hitPoint = new THREE.Vector3();
+
+  if (raycaster.ray.intersectPlane(groundPlane, hitPoint)) {
+    setPlayerTarget(hitPoint.x, hitPoint.z);
+  }
+}
+
+function mouseWheel(event) {
+  if (isMouseOverUI()) return true;
+  viewSize += event.delta * 0.02;
+  viewSize = constrain(viewSize, 15, 75);
+  updateCameraPosition();
+  return false;
+}
+
+function windowResized() {
+  camera.aspect = windowWidth / windowHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(windowWidth, windowHeight);
+}
+
+function formatHourLabel(hourFloat) {
+  let hrs = Math.floor(hourFloat) % 24;
+  let mins = Math.floor((hourFloat - Math.floor(hourFloat)) * 60);
+  return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
+}
+
+function applyEnvironmentChanges() {
+  updateEnvironment(envConfig);
+}
+
+// ==========================================
+// 5. 左側控制面板 UI（環境與角色自訂）
+// ==========================================
+
+function createControlPanelUI() {
+  const panel = document.createElement('div');
+  panel.id = 'world-control-panel';
+  panel.style.cssText = `
+    position: fixed;
+    top: 16px;
+    left: 16px;
+    width: 256px;
+    max-height: calc(100vh - 32px);
+    overflow-y: auto;
+    padding: 14px;
+    background: rgba(255, 255, 255, 0.92);
+    backdrop-filter: blur(8px);
+    border-radius: 14px;
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+    font-size: 13px;
+    color: #1e293b;
+    z-index: 100;
+  `;
+
+  panel.innerHTML = `
+    <div style="font-weight:700;font-size:15px;margin-bottom:8px;">角色設定（同步多人）</div>
+    <label style="display:block;margin-bottom:4px;font-weight:600;">玩家暱稱（最多 12 字）</label>
+    <input id="input-nickname" type="text" maxlength="12" value="${playerConfig.nickname}"
+      style="width:100%;box-sizing:border-box;padding:6px 8px;margin-bottom:8px;border:1px solid #cbd5e1;border-radius:8px;" />
+
+    <label style="display:block;margin-bottom:4px;font-weight:600;">多人角色編號（顏色）</label>
+    <select id="select-character-id" style="width:100%;padding:6px 8px;margin-bottom:10px;border:1px solid #cbd5e1;border-radius:8px;">
+      <option value="0" selected>0 - 天空藍旅人</option>
+      <option value="1">1 - 櫻花粉旅人</option>
+      <option value="2">2 - 薄荷綠旅人</option>
+      <option value="3">3 - 陽光橘旅人</option>
+      <option value="4">4 - 薰衣草紫旅人</option>
+    </select>
+
+    <label style="display:block;margin-bottom:4px;font-weight:600;">上衣造型</label>
+    <select id="select-shirt" style="width:100%;padding:6px 8px;margin-bottom:8px;border:1px solid #cbd5e1;border-radius:8px;">
+      <option value="tshirt" selected>休閒短袖 T 恤</option>
+      <option value="hoodie">連帽衛衣（附帽子）</option>
+      <option value="jacket">立領外套</option>
+    </select>
+
+    <label style="display:block;margin-bottom:4px;font-weight:600;">身上飾品與首飾</label>
+    <select id="select-accessory" style="width:100%;padding:6px 8px;margin-bottom:8px;border:1px solid #cbd5e1;border-radius:8px;">
+      <option value="none" selected>無</option>
+      <option value="necklace">金色項鍊首飾</option>
+      <option value="scarf">粉橘圍巾飾品</option>
+      <option value="glasses">圓框眼鏡飾品</option>
+    </select>
+
+    <label style="display:block;margin-bottom:4px;font-weight:600;">包包類型</label>
+    <select id="select-bag" style="width:100%;padding:6px 8px;margin-bottom:8px;border:1px solid #cbd5e1;border-radius:8px;">
+      <option value="none" selected>不背包包</option>
+      <option value="backpack">雙肩後背包</option>
+      <option value="crossbody">斜背側背包</option>
+    </select>
+
+    <label style="display:flex;align-items:center;gap:6px;font-weight:600;cursor:pointer;margin-bottom:10px;">
+      <input id="check-pet" type="checkbox" ${playerConfig.hasPet ? 'checked' : ''} />
+      <span>攜帶隨行小寵物</span>
+    </label>
+
+    <hr style="border:none;border-top:1px solid #e2e8f0;margin:10px 0;" />
+
+    <div style="font-weight:700;font-size:15px;margin-bottom:8px;">環境設定</div>
+    <label style="display:block;margin-bottom:4px;font-weight:600;">季節</label>
+    <select id="select-season" style="width:100%;padding:6px 8px;margin-bottom:8px;border:1px solid #cbd5e1;border-radius:8px;">
+      <option value="spring" selected>春季（粉嫩新綠）</option>
+      <option value="summer">夏季（濃綠盛夏）</option>
+      <option value="autumn">秋季（楓紅暖橘）</option>
+      <option value="winter">冬季（銀白覆雪）</option>
+    </select>
+
+    <label style="display:flex;justify-content:space-between;margin-bottom:4px;font-weight:600;">
+      <span>時間（日出／日落）</span>
+      <span id="label-time">${formatHourLabel(envConfig.timeOfDay)}</span>
+    </label>
+    <input id="slider-time" type="range" min="0" max="24" step="0.25" value="${envConfig.timeOfDay}"
+      style="width:100%;margin-bottom:8px;cursor:pointer;" />
+
+    <label style="display:block;margin-bottom:4px;font-weight:600;">天氣</label>
+    <select id="select-weather" style="width:100%;padding:6px 8px;border:1px solid #cbd5e1;border-radius:8px;">
+      <option value="sunny" selected>晴天</option>
+      <option value="cloudy">多雲</option>
+      <option value="rainy">雨天</option>
+      <option value="snowy">雪天</option>
+    </select>
+  `;
+
+  document.body.appendChild(panel);
+
+  document.getElementById('input-nickname').addEventListener('input', (e) => {
+    playerConfig.nickname = e.target.value;
+    syncPlayerProfile();
+  });
+
+  document.getElementById('select-character-id').addEventListener('change', (e) => {
+    playerConfig.characterId = parseInt(e.target.value, 10) || 0;
+    syncPlayerProfile();
+  });
+
+  document.getElementById('select-shirt').addEventListener('change', (e) => {
+    playerConfig.shirtStyle = e.target.value;
+    rebuildPlayerAppearance();
+  });
+
+  document.getElementById('select-accessory').addEventListener('change', (e) => {
+    playerConfig.accessory = e.target.value;
+    rebuildPlayerAppearance();
+  });
+
+  document.getElementById('select-bag').addEventListener('change', (e) => {
+    playerConfig.bagType = e.target.value;
+    rebuildPlayerAppearance();
+  });
+
+  document.getElementById('check-pet').addEventListener('change', (e) => {
+    playerConfig.hasPet = e.target.checked;
+    rebuildPlayerAppearance();
+  });
+
+  document.getElementById('select-season').addEventListener('change', (e) => {
+    envConfig.season = e.target.value;
+    applyEnvironmentChanges();
+  });
+
+  document.getElementById('slider-time').addEventListener('input', (e) => {
+    envConfig.timeOfDay = parseFloat(e.target.value);
+    document.getElementById('label-time').textContent = formatHourLabel(envConfig.timeOfDay);
+    applyEnvironmentChanges();
+  });
+
+  document.getElementById('select-weather').addEventListener('change', (e) => {
+    envConfig.weather = e.target.value;
+    applyEnvironmentChanges();
+  });
+}
+
+// ==========================================
+// 6. 右側多人連線、六題問答與聊天 UI
+// ==========================================
+
+function createMultiplayerPanelUI() {
+  const panel = document.createElement('div');
+  panel.id = 'multiplayer-panel';
+  panel.style.cssText = `
+    position: fixed;
+    top: 16px;
+    right: 16px;
+    width: 280px;
+    max-height: calc(100vh - 32px);
+    overflow-y: auto;
+    padding: 14px;
+    background: rgba(255, 255, 255, 0.94);
+    backdrop-filter: blur(8px);
+    border-radius: 14px;
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+    font-size: 13px;
+    color: #1e293b;
+    z-index: 100;
+  `;
+
+  panel.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+      <span style="font-weight:700;font-size:15px;">多人問答與聊天</span>
+      <span id="mp-online-count" style="background:#e0f2fe;color:#0369a1;padding:2px 8px;border-radius:999px;font-weight:600;font-size:12px;">1 人在線</span>
+    </div>
+    <div id="mp-conn-status" style="font-size:12px;color:#64748b;margin-bottom:10px;">準備連線...</div>
+
+    <!-- 問答區 -->
+    <div id="quiz-box" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px;margin-bottom:12px;">
+      <div id="quiz-progress-text" style="font-size:12px;font-weight:600;color:#0284c7;margin-bottom:6px;">
+        進度：0 / 6 題（一次答對：0）
+      </div>
+      <div id="quiz-question" style="font-weight:700;margin-bottom:8px;line-height:1.4;"></div>
+      <div id="quiz-options" style="display:flex;flex-direction:column;gap:6px;"></div>
+      <div id="quiz-feedback" style="margin-top:6px;font-size:12px;font-weight:600;min-height:16px;"></div>
+    </div>
+
+    <!-- 全班聊天區 -->
+    <div style="font-weight:700;font-size:14px;margin-bottom:6px;">全班聊天室</div>
+    <div id="chat-log" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:8px;height:96px;overflow-y:auto;margin-bottom:6px;font-size:12px;">
+      <div style="color:#94a3b8;">歡迎加入水上公園！</div>
+    </div>
+    <div style="display:flex;gap:6px;">
+      <input id="input-chat-msg" type="text" maxlength="100" placeholder="輸入訊息..."
+        style="flex:1;padding:6px 8px;border:1px solid #cbd5e1;border-radius:8px;font-size:12px;" />
+      <button id="btn-send-chat"
+        style="padding:6px 10px;background:#0284c7;color:#fff;border:none;border-radius:8px;font-weight:600;cursor:pointer;font-size:12px;">
+        送出
+      </button>
+    </div>
+  `;
+
+  document.body.appendChild(panel);
+
+  const sendChatHandler = () => {
+    const input = document.getElementById('input-chat-msg');
+    if (!input) return;
+    const text = input.value.trim();
+    if (!text) return;
+
+    const nick = getCleanNickname();
+    if (typeof MP !== 'undefined' && typeof MP.chat === 'function') {
+      MP.chat(text);
+    }
+    if (typeof MP !== 'undefined' && typeof MP.send === 'function') {
+      MP.send({ type: 'chat', nickname: nick, text });
+    }
+    appendChatMessage(nick, text);
+    input.value = '';
+  };
+
+  document.getElementById('btn-send-chat').addEventListener('click', sendChatHandler);
+  document.getElementById('input-chat-msg').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') sendChatHandler();
+  });
+
+  renderCurrentQuestion();
+}
+
+function appendChatMessage(sender, text) {
+  const logEl = document.getElementById('chat-log');
+  if (!logEl) return;
+  const line = document.createElement('div');
+  line.style.marginBottom = '4px';
+  line.innerHTML = `<strong>${escapeHtml(sender)}：</strong>${escapeHtml(text)}`;
+  logEl.appendChild(line);
+  logEl.scrollTop = logEl.scrollHeight;
+}
+
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function updateConnectionStatus(text, color) {
+  const el = document.getElementById('mp-conn-status');
+  if (el) {
+    el.textContent = text;
+    el.style.color = color;
+  }
+}
+
+function renderCurrentQuestion() {
+  const progressEl = document.getElementById('quiz-progress-text');
+  const questionEl = document.getElementById('quiz-question');
+  const optionsEl = document.getElementById('quiz-options');
+  const feedbackEl = document.getElementById('quiz-feedback');
+
+  if (!progressEl || !questionEl || !optionsEl) return;
+
+  progressEl.textContent = `進度：${quizState.correctCount} / 6 題（一次答對：${quizState.firstTryCorrect}）`;
+
+  if (quizState.finished) {
+    questionEl.textContent = '恭喜完成全部 6 題！';
+    optionsEl.innerHTML = '';
+    feedbackEl.textContent = '';
+    return;
+  }
+
+  const item = QUIZ_QUESTIONS[quizState.currentIndex];
+  questionEl.textContent = item.q;
+  optionsEl.innerHTML = '';
+  feedbackEl.textContent = '';
+
+  item.options.forEach((optText, idx) => {
+    const btn = document.createElement('button');
+    btn.textContent = optText;
+    btn.style.cssText = `
+      text-align: left;
+      padding: 6px 10px;
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 12px;
+      color: #1e293b;
+    `;
+    btn.addEventListener('click', () => handleAnswerClick(idx));
+    optionsEl.appendChild(btn);
+  });
+}
+
+function handleAnswerClick(selectedIndex) {
+  if (quizState.finished) return;
+  const item = QUIZ_QUESTIONS[quizState.currentIndex];
+  const feedbackEl = document.getElementById('quiz-feedback');
+
+  if (selectedIndex === item.answer) {
+    quizState.correctCount += 1;
+    if (!quizState.wrongAttemptedCurrent) {
+      quizState.firstTryCorrect += 1;
+    }
+
+    // 呼叫 mp.js 的 MP.progress 回報答題進度
+    if (typeof MP !== 'undefined' && typeof MP.progress === 'function') {
+      MP.progress(quizState.correctCount, quizState.firstTryCorrect);
+    }
+
+    if (quizState.currentIndex + 1 < QUIZ_QUESTIONS.length) {
+      quizState.currentIndex += 1;
+      quizState.wrongAttemptedCurrent = false;
+      renderCurrentQuestion();
+    } else {
+      quizState.finished = true;
+      renderCurrentQuestion();
+    }
+  } else {
+    quizState.wrongAttemptedCurrent = true;
+    if (feedbackEl) {
+      feedbackEl.style.color = '#dc2626';
+      feedbackEl.textContent = '答錯了，再試一次看看！';
+    }
+  }
+}
+
+function resetLocalQuiz() {
+  quizState = {
+    currentIndex: 0,
+    correctCount: 0,
+    firstTryCorrect: 0,
+    wrongAttemptedCurrent: false,
+    finished: false
+  };
+  renderCurrentQuestion();
+}
+
+function renderLeaderboard(rankList) {
+  appendChatMessage(
+    '排行榜',
+    rankList
+      .map((r, i) => `#${r.rank || i + 1} ${r.nickname || r.name || '玩家'}`)
+      .join('、')
+  );
+}
+```[cite: 8]
+
+---
+
+### 上傳 GitHub 與連線步驟
+1. 將 `index.html`、`sketch.js`、`scene.js`、`style.css` 與 `jsconfig.json` 上傳到你的 GitHub 儲存庫，並在 **Settings -> Pages** 啟用 GitHub Pages[cite: 8]。
+2. 打開你的 GitHub Pages 網址後，網頁會直接從 `[https://cfchen58.synology.me:3443/mp.js](https://cfchen58.synology.me:3443/mp.js)` 載入共用連線模組並連上主機。
+3. 若開網頁時看到瀏覽器 Console（F12）顯示 SSL 憑證或連線逾時訊息，可先在瀏覽器直接開一次 `[https://cfchen58.synology.me:3443/mp.js](https://cfchen58.synology.me:3443/mp.js)` 確認主機目前是否在線上並信任憑證。
+
+你現在上傳到 GitHub 並開啟頁面後，連線狀態有順利連上嗎？如果有任何提示或錯誤訊息，貼上來我幫你看看。
